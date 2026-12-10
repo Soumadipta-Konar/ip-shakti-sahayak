@@ -533,6 +533,13 @@ The backend configuration is managed in `backend/.env`:
 | **Hierarchical Breadcrumbs** | Structured metadata stamps attached to legal chunks preserving statutory parentage (`Act > Chapter > Section`). |
 
 ---
+## TEAM DETAILS
+1.Soumadipta Konar
+2.Vijaya Laxmi Singh
+3.Gyan Ranjan
+4.Sayak Roy
+
+---
 
 ## 📄 License & Support
 
