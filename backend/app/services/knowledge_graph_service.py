@@ -144,10 +144,12 @@ class KnowledgeGraphService:
         if cls._NEO4J_DRIVER is None and settings.NEO4J_URI:
             try:
                 from neo4j import GraphDatabase
+                is_remote = "neo4j+s" in settings.NEO4J_URI or "aura" in settings.NEO4J_URI or "databases.neo4j.io" in settings.NEO4J_URI
+                timeout_s = 5.0 if is_remote else 1.5
                 cls._NEO4J_DRIVER = GraphDatabase.driver(
                     settings.NEO4J_URI,
                     auth=(settings.NEO4J_USER, settings.NEO4J_PASS),
-                    connection_timeout=1.0,
+                    connection_timeout=timeout_s,
                     max_connection_lifetime=60.0
                 )
                 # Verify connectivity
@@ -222,38 +224,87 @@ class KnowledgeGraphService:
                     "note": rule.get("penalty_risk") or rule.get("overcome_by") or rule.get("exemption") or ""
                 })
 
-        # 3. If Neo4j is available, query live Cypher subgraphs
+        # 3. If Neo4j is available, query live Cypher subgraphs (aligned with admin ingestion ontology)
+        live_triples = []
+        live_chains = []
         driver = cls.get_neo4j_driver()
         if driver:
             try:
                 with driver.session() as session:
-                    # Cypher query for multi-hop relation lookup
-                    cypher_query = """
-                    MATCH (e:BotanicalEntity)-[r:GOVERNED_BY|HAS_PRIOR_ART|REQUIRES_CLEARANCE]->(s:StatutoryProvision)
-                    WHERE toLower(e.name) IN $entity_names OR toLower(e.scientific_name) IN $entity_names
-                    RETURN e.name AS entity, type(r) AS relation, s.section AS section, s.act AS act, s.description AS desc
-                    LIMIT 10
-                    """
-                    entity_names = [e["entity"].lower() for e in matched_entities]
-                    if entity_names:
-                        records = session.run(cypher_query, entity_names=entity_names)
+                    entity_terms = []
+                    for e in matched_entities:
+                        entity_terms.append(e["entity"].lower())
+                        entity_terms.append(e["scientific_name"].lower())
+
+                    if entity_terms:
+                        cypher_herb = """
+                        MATCH (h:Herb)-[r]->(target)
+                        WHERE any(term IN $entity_terms WHERE toLower(coalesce(h.common_name, '')) CONTAINS term
+                                                          OR toLower(coalesce(h.botanical_name, '')) CONTAINS term)
+                        OPTIONAL MATCH (target)-[r2:REQUIRES_STATUTORY_FORM|ENFORCED_BY|CROSS_REFERENCES_PRIOR_ART|MANDATES_COMPLIANCE_WITH]->(t2)
+                        RETURN coalesce(h.common_name, h.botanical_name) AS entity,
+                               type(r) AS relation,
+                               coalesce(target.name, target.code, target.id) AS target_name,
+                               coalesce(target.act_name, target.schedule, head(labels(target))) AS target_act,
+                               coalesce(target.snippet, target.organization, '') AS desc,
+                               type(r2) AS hop2_rel,
+                               coalesce(t2.name, t2.code, t2.id, '') AS hop2_name
+                        LIMIT 10
+                        """
+                        records = session.run(cypher_herb, entity_terms=entity_terms)
                         for rec in records:
-                            subgraph_triples.append({
+                            obj_label = f"{rec['target_name']} ({rec['target_act']})"
+                            live_triples.append({
                                 "subject": rec["entity"],
                                 "predicate": rec["relation"],
-                                "object": f"{rec['section']} ({rec['act']})",
-                                "note": rec.get("desc", "")
+                                "object": obj_label,
+                                "note": rec.get("desc", ""),
                             })
-                            statutory_chains.append(f"[Neo4j Live] {rec['entity']} --[{rec['relation']}]--> {rec['section']} ({rec['act']})")
+                            chain_str = f"[Neo4j Live] {rec['entity']} --[{rec['relation']}]--> {obj_label}"
+                            if rec.get("hop2_rel") and rec.get("hop2_name"):
+                                chain_str += f" --[{rec['hop2_rel']}]--> {rec['hop2_name']}"
+                            live_chains.append(chain_str)
+                    else:
+                        # General statutory query: surface matching Section -> Authority/Form/PriorArt paths
+                        sec_terms = [t for t in ("3(p)", "3(e)", "3(d)", "section 6", "bda", "nba", "tkdl") if t in query_lower]
+                        cypher_statute = """
+                        MATCH (sec:Section)-[r:CROSS_REFERENCES_PRIOR_ART|ENFORCED_BY|MANDATES_COMPLIANCE_WITH|REQUIRES_STATUTORY_FORM]->(target)
+                        WHERE size($sec_terms) = 0
+                           OR any(t IN $sec_terms WHERE toLower(coalesce(sec.name, '')) CONTAINS t
+                                                     OR toLower(coalesce(sec.act_name, '')) CONTAINS t
+                                                     OR toLower(coalesce(target.id, target.name, target.code, '')) CONTAINS t)
+                        RETURN coalesce(sec.name, sec.id) AS entity,
+                               coalesce(sec.act_name, 'Statute') AS entity_act,
+                               type(r) AS relation,
+                               coalesce(target.name, target.code, target.id) AS target_name,
+                               coalesce(target.act_name, target.organization, head(labels(target))) AS target_act,
+                               coalesce(sec.snippet, '') AS desc
+                        LIMIT 8
+                        """
+                        records = session.run(cypher_statute, sec_terms=sec_terms)
+                        for rec in records:
+                            subj = f"{rec['entity']} ({rec['entity_act']})"
+                            obj_label = f"{rec['target_name']} ({rec['target_act']})"
+                            live_triples.append({
+                                "subject": subj,
+                                "predicate": rec["relation"],
+                                "object": obj_label,
+                                "note": rec.get("desc", ""),
+                            })
+                            live_chains.append(f"[Neo4j Live] {subj} --[{rec['relation']}]--> {obj_label}")
             except Exception as ex:
                 logger.debug(f"Neo4j query execution fell back to memory graph: {ex}")
+
+        # Prioritize live Neo4j results (deduplicated) ahead of in-memory graph chains
+        merged_triples = live_triples + subgraph_triples
+        merged_chains = list(dict.fromkeys(live_chains + statutory_chains))
 
         # Unique strategies
         unique_strategies = list(dict.fromkeys(strategies))
 
         return {
             "identified_entities": matched_entities,
-            "subgraph_triples": subgraph_triples[:8],
-            "statutory_chains": statutory_chains[:6],
+            "subgraph_triples": merged_triples[:8],
+            "statutory_chains": merged_chains[:6],
             "recommended_overcoming_strategies": unique_strategies,
         }
