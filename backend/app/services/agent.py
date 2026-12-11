@@ -870,7 +870,7 @@ def translate_legal_text_via_groq(text: str, target_language: str) -> str:
     source_code = "en" if is_to_hindi else "hi"
 
     # Fast in-memory cache lookup (0ms instantaneous return)
-    cache_key = hashlib.md5(f"{target_code}::{text.strip()}".encode("utf-8")).hexdigest()
+    cache_key = hashlib.sha256(f"{target_code}::{text.strip()}".encode("utf-8")).hexdigest()
     if cache_key in _TRANSLATION_CACHE:
         logger.debug(f"Translation cache hit for key {cache_key[:8]}")
         return _TRANSLATION_CACHE[cache_key]
