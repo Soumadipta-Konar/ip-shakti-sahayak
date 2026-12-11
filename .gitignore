@@ -40,7 +40,7 @@ yarn-error.log*
 docs/
 *.md
 !README.md
-!DEPLOYMENT.md
+DEPLOYMENT.md
 
 # Data
 data/raw/
