@@ -534,10 +534,14 @@ The backend configuration is managed in `backend/.env`:
 
 ---
 ## TEAM DETAILS
-1.Soumadipta Konar
-2.Vijaya Laxmi Singh
-3.Gyan Ranjan
-4.Sayak Roy
+**Team:** Devstromers
+
+1. Soumadipta Konar
+2. Vijaya Laxmi Singh
+3. Gyan Ranjan
+4. Sayak Roy
+5. Suvaly Dey
+6. Samriddha Sahu
 
 ---
 
